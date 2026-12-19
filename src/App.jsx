@@ -1,7 +1,7 @@
 // src/App.jsx
 import React, { useState, useEffect } from 'react';
-import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc } from 'firebase/firestore';
-import { initializeApp } from 'firebase/app';
+import { collection, getDocs, setDoc, doc, deleteDoc } from 'firebase/firestore';
+import { db } from './utils/firebase';
 import Home from './components/Home';
 import Inventory from './components/Inventory';
 import PatientRecords from './components/PatientRecords';
@@ -15,20 +15,6 @@ import Billing from './components/Billing';
 import { calculateOverallTotals } from './utils/calculations';
 import { INITIAL_MEDICINES } from './utils/constants';
 
-const firebaseConfig = {
-  apiKey: "AIzaSyBOzvqESqaxVJUDZBSb-y79Lgg_WYysBNg",
-  authDomain: "education-world-1f773.firebaseapp.com",
-  databaseURL: "https://education-world-1f773.firebaseio.com",
-  projectId: "education-world-1f773",
-  storageBucket: "education-world-1f773.firebasestorage.app",
-  messagingSenderId: "468123709060",
-  appId: "1:468123709060:web:42800d9ad83ba3890c9cd1",
-  measurementId: "G-XR0CDQZEQ2"
-};
-
-initializeApp(firebaseConfig);
-const db = getFirestore();
-
 export default function MedicalRecordsApp() {
   const [currentTab, setCurrentTab] = useState('home');
   const [inventory, setInventory] = useState([]);
@@ -40,7 +26,7 @@ export default function MedicalRecordsApp() {
       try {
         const inventorySnapshot = await getDocs(collection(db, 'medicines'));
         const inventoryData = inventorySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setInventory(inventoryData.length ? inventoryData : INITIAL_MEDICINES);
+        setInventory(inventoryData);
 
         const recordsSnapshot = await getDocs(collection(db, 'patientRecords'));
         const recordsData = recordsSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));

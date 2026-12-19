@@ -283,7 +283,7 @@ Type 'DELETE' to confirm:`;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-green-50 via-emerald-50 to-teal-50 p-3 sm:p-6 pb-16 sm:pb-20">
-      <div className="max-w-7xl mx-auto pb-4 sm:pb-6">
+      <div className="w-full pb-4 sm:pb-6">
 
         {/* Header */}
         <div className="bg-white rounded-2xl shadow-lg border-2 border-green-200 p-6 mb-6">

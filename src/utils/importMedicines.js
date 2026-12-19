@@ -6,14 +6,15 @@
 import { initializeApp } from 'firebase/app';
 import { getFirestore, collection, addDoc } from 'firebase/firestore';
 
-// ---- 1. YOUR FIREBASE CONFIG (copy from your React app) ------------
+// ---- 1. FIREBASE CONFIG (reads from environment variables) ------------
+// Run with: node --env-file=.env src/utils/importMedicines.js
 const firebaseConfig = {
-  apiKey: "AIzaSyBOzvqESqaxVJUDZBSb-y79Lgg_WYysBNg",
-  authDomain: "education-world-1f773.firebaseapp.com",
-  projectId: "education-world-1f773",
-  storageBucket: "education-world-1f773.appspot.com",
-  messagingSenderId: "468123709060",
-  appId: "1:468123709060:web:42800d9ad83ba3890c9cd1"
+  apiKey: process.env.VITE_FIREBASE_API_KEY,
+  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: process.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: process.env.VITE_FIREBASE_APP_ID
 };
 
 // Initialize Firebase

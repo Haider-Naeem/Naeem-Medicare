@@ -1,6 +1,13 @@
 // src/components/AddMedicineForm.jsx
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, Trash2, DollarSign, AlertTriangle } from 'lucide-react';
+import { Plus, Search, Trash2, Layers, AlertTriangle } from 'lucide-react';
+import {
+  allocateFEFO,
+  normalizeBatches,
+  sortBatchesFEFO,
+  formatExpiryLabel,
+  getExpiryStatus,
+} from '../utils/batchUtils';
 
 export default function AddMedicineForm({
   inventory,
@@ -21,6 +28,18 @@ export default function AddMedicineForm({
     discount: 0,
   });
 
+  // HELPER: Map of batchId -> qty already in currentRecord.medicines for a given medicineId
+  const getUsedByBatch = (medicineId) => {
+    const map = {};
+    currentRecord.medicines
+      .filter((m) => m.medicineId === medicineId)
+      .forEach((m) => {
+        const key = m.batchId || 'legacy';
+        map[key] = (map[key] || 0) + (m.quantity || 0);
+      });
+    return map;
+  };
+
   // HELPER: Calculate available stock considering already added medicines
   const getAvailableStock = (medicineId) => {
     const med = inventory.find((m) => m.id === medicineId);
@@ -30,25 +49,42 @@ export default function AddMedicineForm({
       .filter((m) => m.medicineId === medicineId)
       .reduce((sum, m) => sum + m.quantity, 0);
 
-    return med.totalUnits - alreadyUsed;
+    return Math.max(0, (med.totalUnits || 0) - alreadyUsed);
   };
 
   const filteredMedicines = inventory.filter((med) => {
     if (!med || !med.name || med.isDeleted) return false;
-    const full = `${med.name} ${med.strength || ''} ${med.genericName || ''}`.trim();
+    const full = `${med.name} ${med.strength || ''} ${med.salt || ''} ${med.genericName || ''} ${med.shelf || ''}`.trim();
     const search = (searchTerm || '').toLowerCase();
     return full.toLowerCase().includes(search);
   });
 
+  // Live FEFO preview for currently selected medicine + quantity
+  const selectedInventoryMed = useMemo(
+    () => inventory.find((m) => m.id === currentMedicine.medicineId) || null,
+    [inventory, currentMedicine.medicineId]
+  );
+
+  const fefoPreview = useMemo(() => {
+    if (!selectedInventoryMed) return null;
+    const qty = Math.max(1, parseInt(currentMedicine.quantity, 10) || 1);
+    return allocateFEFO(selectedInventoryMed, qty, getUsedByBatch(selectedInventoryMed.id));
+  }, [selectedInventoryMed, currentMedicine.quantity, currentRecord.medicines]);
+
   const selectMedicine = (medicine) => {
     if (!medicine) return;
 
-    const unitsPerPack = medicine.unitsPerPack || 1;
-    const packRetail = medicine.packRetailRate || 0;
-    const packPurchase = medicine.packPurchaseRate || 0;
+    const usedByBatch = getUsedByBatch(medicine.id);
+    const preview = allocateFEFO(medicine, 1, usedByBatch);
+    const leadAlloc = preview.allocations[0];
 
-    const retailRate = packRetail / unitsPerPack;
-    const purchaseRate = packPurchase / unitsPerPack;
+    const unitsPerPack = medicine.unitsPerPack || 1;
+    const retailRate = leadAlloc
+      ? leadAlloc.retailPerUnit
+      : (medicine.packRetailRate || 0) / unitsPerPack;
+    const purchaseRate = leadAlloc
+      ? leadAlloc.purchasePerUnit
+      : (medicine.packPurchaseRate || 0) / unitsPerPack;
     const fullName = `${medicine.name} ${medicine.strength || ''} (${medicine.type || 'Tablet'})`.trim();
 
     setCurrentMedicine({
@@ -74,57 +110,82 @@ export default function AddMedicineForm({
   };
 
   const addMedicine = () => {
-    if (!currentMedicine.medicineId || currentMedicine.quantity <= 0) {
+    if (!currentMedicine.medicineId || !selectedInventoryMed || currentMedicine.quantity <= 0) {
       alert('Please select a medicine and enter quantity.');
       return;
     }
 
-    const availableStock = getAvailableStock(currentMedicine.medicineId);
-    if (availableStock < currentMedicine.quantity) {
-      alert(`Not enough stock! Available: ${availableStock} units`);
+    const usedByBatch = getUsedByBatch(currentMedicine.medicineId);
+    const { allocations, totalAllocated, shortfall } = allocateFEFO(
+      selectedInventoryMed,
+      currentMedicine.quantity,
+      usedByBatch
+    );
+
+    if (shortfall > 0 || allocations.length === 0) {
+      alert(`Not enough stock! Available: ${totalAllocated} units`);
       return;
     }
 
-    const disc = parseFloat(currentMedicine.discount) || 0;
-    const maxSafe =
-      currentMedicine.pricePerUnit > 0
-        ? Math.max(0, ((currentMedicine.pricePerUnit - currentMedicine.purchaseRate) / currentMedicine.pricePerUnit) * 100)
-        : 0;
-
-    // Check if discount exceeds break-even purchase cost (and not 100% free)
-    if (disc > maxSafe && disc < 100) {
-      const ok = window.confirm(
-        `Discount (${disc}%) exceeds the break-even margin (${maxSafe.toFixed(1)}%)!\n` +
-        `Selling price (Rs.${finalPricePerUnit()}) is below purchase cost (Rs.${currentMedicine.purchaseRate.toFixed(2)}).\n\n` +
-        `Do you want to proceed with this discount?`
+    // Warn if any FEFO-allocated batch is expired
+    if (allocations.some((a) => a.isExpired)) {
+      const proceedExpired = window.confirm(
+        'Warning: One or more allocated batches for this medicine are EXPIRED.\nDo you still want to dispense?'
       );
-      if (!ok) return;
+      if (!proceedExpired) return;
     }
 
-    // If 100% discount, purchase price is lost → medicineTotal is -(purchaseRate * quantity)
-    let finalTotal = Number(finalPricePerUnit()) * currentMedicine.quantity;
-    if (disc >= 100) {
-      finalTotal = -(currentMedicine.purchaseRate * currentMedicine.quantity);
+    const disc = parseFloat(currentMedicine.discount) || 0;
+
+    // Check break-even margin against each allocated batch
+    for (const alloc of allocations) {
+      const maxSafe =
+        alloc.retailPerUnit > 0
+          ? Math.max(0, ((alloc.retailPerUnit - alloc.purchasePerUnit) / alloc.retailPerUnit) * 100)
+          : 0;
+      if (disc > maxSafe && disc < 100) {
+        const sellingPrice = Number(((alloc.retailPerUnit * (100 - disc)) / 100).toFixed(2));
+        const ok = window.confirm(
+          `Discount (${disc}%) exceeds the break-even margin (${maxSafe.toFixed(1)}%) for batch ${alloc.batchNumber}!\n` +
+            `Selling price (Rs.${sellingPrice.toFixed(2)}) is below purchase cost (Rs.${alloc.purchasePerUnit.toFixed(2)}).\n\n` +
+            `Do you want to proceed with this discount?`
+        );
+        if (!ok) return;
+        break;
+      }
     }
 
-    const medicineObj = {
-      medicine: currentMedicine.fullName,
-      fullName: currentMedicine.fullName,
-      name: currentMedicine.name,
-      medicineId: currentMedicine.medicineId,
-      quantity: currentMedicine.quantity,
-      purchaseRate: currentMedicine.purchaseRate,
-      retailRate: currentMedicine.retailRate,
-      pricePerUnit: currentMedicine.pricePerUnit,
-      discount: disc,
-      finalPrice: disc >= 100 ? 0 : Number(finalPricePerUnit()),
-      medicineTotal: Number(finalTotal.toFixed(2)),
-      id: Date.now(),
-    };
+    // Create per-batch FEFO line items (handles price differences across batches accurately!)
+    const now = Date.now();
+    const newItems = allocations.map((alloc, idx) => {
+      const pRate = Number(alloc.purchasePerUnit.toFixed(2));
+      const rRate = Number(alloc.retailPerUnit.toFixed(2));
+      const fPrice = disc >= 100 ? 0 : Number(((rRate * (100 - disc)) / 100).toFixed(2));
+      const medTotal =
+        disc >= 100 ? -(pRate * alloc.quantity) : Number((fPrice * alloc.quantity).toFixed(2));
+
+      return {
+        medicine: currentMedicine.fullName,
+        fullName: currentMedicine.fullName,
+        name: currentMedicine.name,
+        medicineId: currentMedicine.medicineId,
+        batchId: alloc.batchId,
+        batchNumber: alloc.batchNumber,
+        expiryDate: alloc.expiryDate,
+        quantity: alloc.quantity,
+        purchaseRate: pRate,
+        retailRate: rRate,
+        pricePerUnit: rRate,
+        discount: disc,
+        finalPrice: fPrice,
+        medicineTotal: Number(medTotal.toFixed(2)),
+        id: now + idx,
+      };
+    });
 
     setCurrentRecord({
       ...currentRecord,
-      medicines: [...currentRecord.medicines, medicineObj],
+      medicines: [...currentRecord.medicines, ...newItems],
     });
 
     setCurrentMedicine({
@@ -185,34 +246,71 @@ export default function AddMedicineForm({
               {filteredMedicines.length > 0 ? (
                 filteredMedicines.map((med) => {
                   const availableStock = getAvailableStock(med.id);
+                  const fefoBatches = sortBatchesFEFO(normalizeBatches(med));
+                  const nextBatch = fefoBatches[0];
+                  const expInfo = nextBatch?.expiryDate ? getExpiryStatus(nextBatch.expiryDate) : null;
+                  const unitCost = nextBatch
+                    ? nextBatch.purchasePerUnit
+                    : (med.packPurchaseRate || 0) / (med.unitsPerPack || 1);
+                  const unitRetail = nextBatch
+                    ? nextBatch.retailPerUnit
+                    : (med.packRetailRate || 0) / (med.unitsPerPack || 1);
+
                   return (
                     <div
                       key={med.id}
                       onClick={() => selectMedicine(med)}
                       className="px-3.5 py-2.5 hover:bg-indigo-50 cursor-pointer transition-colors"
                     >
-                      <div className="flex justify-between items-center">
-                        <span className="font-semibold text-sm text-slate-800">
-                          {med.name} {med.strength}
-                        </span>
+                      <div className="flex justify-between items-center gap-2">
+                        <div>
+                          <span className="font-semibold text-sm text-slate-800">
+                            {med.name} {med.strength}
+                          </span>
+                          {med.salt && (
+                            <span className="ml-1.5 text-[11px] text-purple-600 font-medium">
+                              ({med.salt})
+                            </span>
+                          )}
+                        </div>
                         {availableStock <= 0 ? (
-                          <span className="text-rose-600 text-[11px] font-bold bg-rose-50 px-2 py-0.5 rounded">
+                          <span className="text-rose-600 text-[11px] font-bold bg-rose-50 px-2 py-0.5 rounded shrink-0">
                             Out of Stock
                           </span>
                         ) : (
-                          <span className="text-emerald-700 text-[11px] font-bold bg-emerald-50 px-2 py-0.5 rounded">
+                          <span className="text-emerald-700 text-[11px] font-bold bg-emerald-50 px-2 py-0.5 rounded shrink-0">
                             {availableStock} left
                           </span>
                         )}
                       </div>
-                      <div className="flex justify-between items-center text-xs text-slate-500 mt-1">
-                        <span>{med.type || 'Tablet'}</span>
+                      <div className="flex flex-wrap justify-between items-center text-xs text-slate-500 mt-1 gap-1">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span>{med.type || 'Tablet'}</span>
+                          {med.shelf && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 font-semibold text-[10px]">
+                              Shelf: {med.shelf}
+                            </span>
+                          )}
+                          {nextBatch?.expiryDate && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
+                                expInfo?.status === 'expired'
+                                  ? 'bg-red-100 text-red-700'
+                                  : expInfo?.status === 'expiring_soon'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              FEFO Exp: {formatExpiryLabel(nextBatch.expiryDate)}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex gap-2">
                           <span className="text-blue-600 font-medium">
-                            Cost: ₨{(med.packPurchaseRate / (med.unitsPerPack || 1)).toFixed(2)}
+                            Cost: ₨{unitCost.toFixed(2)}
                           </span>
                           <span className="text-emerald-600 font-medium">
-                            Retail: ₨{(med.packRetailRate / (med.unitsPerPack || 1)).toFixed(2)}
+                            Retail: ₨{unitRetail.toFixed(2)}
                           </span>
                         </div>
                       </div>
@@ -305,47 +403,85 @@ export default function AddMedicineForm({
         </div>
       </div>
 
-      {/* ── Discount Tags & Helper Controls (Explicitly requested by user) ── */}
+      {/* ── Discount Tags & Helper Controls + FEFO Batch Preview ── */}
       {currentMedicine.medicineId && (
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-indigo-50/50 border border-indigo-100 rounded-xl text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-indigo-900">
-              Safe Margin: <span className="font-bold text-indigo-700">{maxSafeDiscount.toFixed(0)}%</span>
-            </span>
-            <span className="text-slate-300">•</span>
-            <span className="text-slate-600 font-medium">
-              Cost: <span className="font-bold text-slate-800">₨{currentMedicine.purchaseRate.toFixed(2)}</span>
-            </span>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-indigo-50/50 border border-indigo-100 rounded-xl text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-indigo-900">
+                Safe Margin: <span className="font-bold text-indigo-700">{maxSafeDiscount.toFixed(0)}%</span>
+              </span>
+              <span className="text-slate-300">•</span>
+              <span className="text-slate-600 font-medium">
+                Cost: <span className="font-bold text-slate-800">₨{currentMedicine.purchaseRate.toFixed(2)}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setCurrentMedicine({
+                    ...currentMedicine,
+                    discount: Number(maxSafeDiscount.toFixed(1)),
+                  })
+                }
+                className="text-[11px] bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-bold px-2 py-1 rounded-lg transition"
+                title="Set discount to break-even purchase cost"
+              >
+                [Safe Max]
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setCurrentMedicine({
+                    ...currentMedicine,
+                    discount: 100,
+                  })
+                }
+                className="text-[11px] bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold px-2 py-1 rounded-lg transition"
+                title="100% Free (Purchase cost will be recorded as loss)"
+              >
+                [100% Free]
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                setCurrentMedicine({
-                  ...currentMedicine,
-                  discount: Number(maxSafeDiscount.toFixed(1)),
-                })
-              }
-              className="text-[11px] bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-bold px-2 py-1 rounded-lg transition"
-              title="Set discount to break-even purchase cost"
+          {fefoPreview && fefoPreview.allocations.length > 0 && (
+            <div
+              className={`flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border text-[11px] font-semibold ${
+                fefoPreview.allocations.some((a) => a.isExpired)
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+              }`}
             >
-              [Safe Max]
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setCurrentMedicine({
-                  ...currentMedicine,
-                  discount: 100,
-                })
-              }
-              className="text-[11px] bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold px-2 py-1 rounded-lg transition"
-              title="100% Free (Purchase cost will be recorded as loss)"
-            >
-              [100% Free]
-            </button>
-          </div>
+              {fefoPreview.allocations.some((a) => a.isExpired) ? (
+                <AlertTriangle size={14} className="text-red-600 shrink-0" />
+              ) : (
+                <Layers size={14} className="text-emerald-600 shrink-0" />
+              )}
+              <span>FEFO Allocation:</span>
+              {fefoPreview.allocations.map((a, i) => (
+                <span
+                  key={`${a.batchId}-${i}`}
+                  className={`px-2 py-0.5 rounded-full ${
+                    a.isExpired
+                      ? 'bg-red-100 text-red-800'
+                      : 'bg-white border border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {a.quantity}× {a.batchNumber}
+                  {a.expiryDate ? ` (Exp ${formatExpiryLabel(a.expiryDate)})` : ''}
+                  {` @ ₨${a.retailPerUnit.toFixed(2)}`}
+                </span>
+              ))}
+              {fefoPreview.shortfall > 0 && (
+                <span className="text-rose-700 font-bold">
+                  (Short by {fefoPreview.shortfall} units!)
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -387,7 +523,14 @@ export default function AddMedicineForm({
                     {idx + 1}
                   </td>
                   <td className="px-3 py-2.5 font-semibold text-slate-900">
-                    {m.fullName || m.medicine}
+                    <div>{m.fullName || m.medicine}</div>
+                    {(m.batchNumber || m.expiryDate) && (
+                      <div className="text-[10px] font-medium text-indigo-600 mt-0.5">
+                        {m.batchNumber ? `Batch: ${m.batchNumber}` : ''}
+                        {m.batchNumber && m.expiryDate ? ' • ' : ''}
+                        {m.expiryDate ? `Exp: ${formatExpiryLabel(m.expiryDate)}` : ''}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-right font-bold text-slate-800">
                     {m.quantity}

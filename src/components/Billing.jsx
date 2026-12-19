@@ -506,7 +506,7 @@ export default function Billing({ setCurrentPage, records = [], inventory = [] }
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-3 sm:p-6 pb-36 sm:pb-48">
       <PrintStyles />
 
-      <div className="max-w-7xl mx-auto bg-white rounded-lg shadow-lg p-4 sm:p-6 pb-12 sm:pb-16 mb-8">
+      <div className="w-full bg-white rounded-lg shadow-lg p-4 sm:p-6 pb-12 sm:pb-16 mb-8">
         {/* Header */}
         <div className="flex flex-col sm:flex-row justify-between items-center mb-6 gap-4">
           <div className="flex items-center gap-3">

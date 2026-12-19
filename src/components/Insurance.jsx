@@ -188,7 +188,7 @@ export default function Insurance({ setCurrentPage, records }) {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-teal-50 via-blue-50 to-indigo-100 p-6">
-      <div className="max-w-6xl mx-auto bg-white rounded-xl shadow-2xl p-8">
+      <div className="w-full bg-white rounded-xl shadow-2xl p-6 sm:p-8">
         {/* Header */}
         <div className="flex flex-col sm:flex-row justify-between items-center mb-8 pb-6 border-b-4 border-teal-600">
           <div>
@@ -199,11 +199,11 @@ export default function Insurance({ setCurrentPage, records }) {
           </div>
           <div className="flex gap-3 mt-4 sm:mt-0">
             <button
-            onClick={() => setCurrentPage('home')}
-            className="sm:w-64 bg-gray-700 text-white px-6 py-4 rounded-xl hover:bg-gray-800 transition-all font-semibold flex items-center justify-center gap-2 shadow-md"
-          >
-            <ArrowLeft size={20} /> Back to Home
-          </button>
+              onClick={() => setCurrentPage('home')}
+              className="sm:w-64 bg-gray-700 text-white px-6 py-4 rounded-xl hover:bg-gray-800 transition-all font-semibold flex items-center justify-center gap-2 shadow-md"
+            >
+              <ArrowLeft size={20} /> Back to Home
+            </button>
             <button
               onClick={() => setCurrentPage('insuranceBills')}
               className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white px-6 py-3 rounded-lg hover:shadow-lg transition-all font-bold flex items-center gap-2"

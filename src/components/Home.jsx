@@ -11,6 +11,7 @@ import { exportToCSV as exportRecordsToCSV, calculateRecordTotals } from '../uti
 import { addDoc, collection, doc, setDoc, getDoc } from 'firebase/firestore';
 import { db } from '../utils/firebase';
 import ReceiptModal, { cleanMedicineNameOnly } from './ReceiptModal';
+import { deductBatchesFEFO } from '../utils/batchUtils';
 
 const getCurrentDate = () =>
   new Date().toLocaleDateString('en-CA', {
@@ -322,19 +323,25 @@ export default function Home({
         pulse: currentRecord.pulse || 'Not recorded',
       };
 
-      // Deduct inventory locally
+      // Deduct inventory locally (FEFO batch-aware)
       const updatedInventory = [...inventory];
-      const medicineUpdates = new Map();
+      const medicineItemsMap = new Map();
       for (const med of newRecord.medicines) {
-        const current = medicineUpdates.get(med.medicineId) || 0;
-        medicineUpdates.set(med.medicineId, current + med.quantity);
+        if (!medicineItemsMap.has(med.medicineId)) {
+          medicineItemsMap.set(med.medicineId, []);
+        }
+        medicineItemsMap.get(med.medicineId).push({
+          batchId: med.batchId,
+          quantity: med.quantity,
+        });
       }
-      for (const [medicineId, totalQty] of medicineUpdates) {
+      for (const [medicineId, itemsForMed] of medicineItemsMap) {
         const idx = updatedInventory.findIndex((m) => m.id === medicineId);
         if (idx !== -1) {
+          const updatedFields = deductBatchesFEFO(updatedInventory[idx], itemsForMed);
           updatedInventory[idx] = {
             ...updatedInventory[idx],
-            totalUnits: updatedInventory[idx].totalUnits - totalQty,
+            ...updatedFields,
           };
         }
       }
@@ -344,19 +351,13 @@ export default function Home({
       const recordWithId = { ...newRecord, id: docRef.id };
       await setDoc(doc(db, 'patientRecords', docRef.id), { id: docRef.id }, { merge: true });
 
-      const batchWrites = Array.from(medicineUpdates.keys()).map(async (medicineId) => {
+      const batchWrites = Array.from(medicineItemsMap.entries()).map(async ([medicineId, itemsForMed]) => {
         const medRef = doc(db, 'medicines', medicineId);
         const snap = await getDoc(medRef);
         if (!snap.exists()) return;
         const fresh = snap.data();
-        const unitsPerPack = fresh.unitsPerPack || 1;
-        const updatedMed = updatedInventory.find((m) => m.id === medicineId);
-        if (!updatedMed) return;
-        return setDoc(medRef, {
-          totalUnits: updatedMed.totalUnits,
-          totalPacks: Math.floor(updatedMed.totalUnits / unitsPerPack),
-          stockStatus: updatedMed.totalUnits > 0 ? 'In Stock' : 'Out of Stock',
-        }, { merge: true });
+        const updatedFields = deductBatchesFEFO(fresh, itemsForMed);
+        return setDoc(medRef, updatedFields, { merge: true });
       });
       await Promise.all(batchWrites);
 
@@ -468,8 +469,8 @@ export default function Home({
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-slate-50/70 text-slate-800 flex flex-col">
-      {/* ── Single Unified Max-Width Wrapper: Perfectly aligns header, left section, and right section ── */}
-      <div className="max-w-7xl w-full mx-auto px-3 sm:px-4 md:px-6 flex flex-col flex-1 lg:overflow-hidden">
+      {/* ── Single Unified Full-Width Wrapper: Perfectly aligns header, left section, and right section ── */}
+      <div className="w-full px-3 sm:px-4 md:px-5 flex flex-col flex-1 lg:overflow-hidden">
         {/* ── Fixed Top Header (Does not scroll, perfectly aligned with left & right sections) ── */}
         <header className="shrink-0 pt-2.5 pb-2.5 sm:pt-3 sm:pb-3">
           <div className="w-full bg-gradient-to-r from-slate-800 via-indigo-900 to-purple-900 text-white rounded-2xl border-2 border-slate-700/70 border-l-4 border-l-indigo-500 shadow-md px-3.5 py-2.5 sm:px-6 sm:py-3 flex justify-between items-center gap-3">

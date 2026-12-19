@@ -1,20 +1,19 @@
-// C:/Users/haide/Desktop/Naeem Medicare/src/utils/firebase.js
-import { initializeApp } from 'firebase/app';
+// src/utils/firebase.js
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, collection, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 
 const firebaseConfig = {
-  apiKey: "AIzaSyBOzvqESqaxVJUDZBSb-y79Lgg_WYysBNg",
-  authDomain: "education-world-1f773.firebaseapp.com",
-  databaseURL: "https://education-world-1f773.firebaseio.com",
-  projectId: "education-world-1f773",
-  storageBucket: "education-world-1f773.firebasestorage.app",
-  messagingSenderId: "468123709060",
-  appId: "1:468123709060:web:42800d9ad83ba3890c9cd1",
-  measurementId: "G-XR0CDQZEQ2"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
 };
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 const db = getFirestore(app);
-console.log('Firestore initialized:', app.name);
 
 export { db, collection, getDocs, addDoc, deleteDoc, doc, setDoc };

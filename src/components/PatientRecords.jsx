@@ -6,6 +6,7 @@ import AddMedicineForm from './AddMedicineForm';
 import { calculateRecordTotals, exportToCSV } from '../utils/calculations';
 import { doc, deleteDoc, setDoc, getDoc } from "firebase/firestore";
 import { db } from "../utils/firebase";
+import { deductBatchesFEFO, restoreBatchesStock } from '../utils/batchUtils';
 import ReceiptModal, { cleanMedicineNameOnly } from './ReceiptModal';
 
 export default function PatientRecords({ records, setRecords, inventory, setInventory, setCurrentPage }) {
@@ -113,29 +114,35 @@ export default function PatientRecords({ records, setRecords, inventory, setInve
     try {
       await deleteDoc(doc(db, "patientRecords", record.id));
 
-      const restorePromises = (record.medicines || []).map(async (med) => {
-        const medRef = doc(db, 'medicines', med.medicineId);
+      // Group sold items by medicineId so multi-batch entries restore cleanly
+      const restoreByMed = new Map();
+      (record.medicines || []).forEach((med) => {
+        if (!restoreByMed.has(med.medicineId)) restoreByMed.set(med.medicineId, []);
+        restoreByMed.get(med.medicineId).push(med);
+      });
+
+      const restorePromises = Array.from(restoreByMed.entries()).map(async ([medicineId, items]) => {
+        const medRef = doc(db, 'medicines', medicineId);
         const snap = await getDoc(medRef);
         if (!snap.exists()) return;
 
         const fresh = snap.data();
-        const newUnits = (fresh.totalUnits || 0) + med.quantity;
-        const unitsPerPack = fresh.unitsPerPack || 1;
-
-        return setDoc(medRef, {
-          totalUnits: newUnits,
-          totalPacks: Math.floor(newUnits / unitsPerPack),
-          stockStatus: newUnits > 0 ? 'In Stock' : 'Out of Stock',
-        }, { merge: true });
+        const updatedFields = restoreBatchesStock(fresh, items);
+        return setDoc(medRef, updatedFields, { merge: true });
       });
 
       await Promise.all(restorePromises);
 
       const updatedInventory = [...inventory];
-      record.medicines?.forEach((med) => {
-        const idx = updatedInventory.findIndex(m => m.id === med.medicineId);
-        if (idx !== -1) updatedInventory[idx].totalUnits += med.quantity;
-      });
+      for (const [medicineId, items] of restoreByMed.entries()) {
+        const idx = updatedInventory.findIndex(m => m.id === medicineId);
+        if (idx !== -1) {
+          updatedInventory[idx] = {
+            ...updatedInventory[idx],
+            ...restoreBatchesStock(updatedInventory[idx], items),
+          };
+        }
+      }
       setInventory(updatedInventory);
       setRecords(records.filter(r => r.id !== record.id));
 
@@ -208,28 +215,28 @@ export default function PatientRecords({ records, setRecords, inventory, setInve
 
       for (const med of diff.removed) {
         const idx = inv.findIndex(m => m.id === med.medicineId);
-        if (idx !== -1) inv[idx].totalUnits += med.quantity;
+        if (idx !== -1) inv[idx] = { ...inv[idx], ...restoreBatchesStock(inv[idx], [med]) };
       }
 
       for (const { old: oldMed } of diff.changed) {
         const idx = inv.findIndex(m => m.id === oldMed.medicineId);
-        if (idx !== -1) inv[idx].totalUnits += oldMed.quantity;
+        if (idx !== -1) inv[idx] = { ...inv[idx], ...restoreBatchesStock(inv[idx], [oldMed]) };
       }
 
       for (const med of diff.added) {
         const idx = inv.findIndex(m => m.id === med.medicineId);
         if (idx === -1) throw new Error(`Medicine ${med.medicine} not found in inventory`);
-        if (inv[idx].totalUnits < med.quantity)
+        if ((inv[idx].totalUnits || 0) < med.quantity)
           throw new Error(`Not enough stock for ${med.medicine}`);
-        inv[idx].totalUnits -= med.quantity;
+        inv[idx] = { ...inv[idx], ...deductBatchesFEFO(inv[idx], [med]) };
       }
 
       for (const { new: newMed } of diff.changed) {
         const idx = inv.findIndex(m => m.id === newMed.medicineId);
         if (idx === -1) throw new Error(`Medicine ${newMed.medicine} not found in inventory`);
-        if (inv[idx].totalUnits < newMed.quantity)
+        if ((inv[idx].totalUnits || 0) < newMed.quantity)
           throw new Error(`Not enough stock for ${newMed.medicine}`);
-        inv[idx].totalUnits -= newMed.quantity;
+        inv[idx] = { ...inv[idx], ...deductBatchesFEFO(inv[idx], [newMed]) };
       }
 
       const changedMedicineIds = new Set([
@@ -243,15 +250,19 @@ export default function PatientRecords({ records, setRecords, inventory, setInve
         const snap = await getDoc(medRef);
         if (!snap.exists()) return;
 
-        const fresh = snap.data();
-        const unitsPerPack = fresh.unitsPerPack || 1;
         const updatedMed = inv.find(m => m.id === medicineId);
         if (!updatedMed) return;
 
         return setDoc(medRef, {
+          batches: updatedMed.batches || [],
           totalUnits: updatedMed.totalUnits,
-          totalPacks: Math.floor(updatedMed.totalUnits / unitsPerPack),
-          stockStatus: updatedMed.totalUnits > 0 ? 'In Stock' : 'Out of Stock',
+          totalPacks: updatedMed.totalPacks,
+          stockStatus: updatedMed.stockStatus,
+          nearestExpiry: updatedMed.nearestExpiry || '',
+          packPurchaseRate: updatedMed.packPurchaseRate,
+          packRetailRate: updatedMed.packRetailRate,
+          purchasePerUnit: updatedMed.purchasePerUnit,
+          retailPerUnit: updatedMed.retailPerUnit,
         }, { merge: true });
       });
 
@@ -366,7 +377,7 @@ export default function PatientRecords({ records, setRecords, inventory, setInve
   return (
     <>
       <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 px-2 py-3 sm:px-4 sm:py-6 pb-16 sm:pb-20">
-        <div className="max-w-7xl mx-auto">
+        <div className="w-full">
           <div className="bg-white rounded-xl sm:rounded-2xl shadow-lg p-3 sm:p-6 pb-5 sm:pb-6">
             {/* HEADER */}
             <div className="flex flex-col sm:flex-row items-center justify-between mb-6">
